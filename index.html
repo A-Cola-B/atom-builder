@@ -92,13 +92,23 @@ const COL={s:'#6cc2ff',p:'#7ee08a',d:'#f0c05e',f:'#d58cf5'};
 const fit=(gs,s)=>gs.length?0.4*W/Math.max(...gs.map(g=>g.r)):s; // scale = px per a0; outer ring at 80% of half-width
 const pickUnit=s=>[0.005,0.01,0.02,0.05,0.1,0.2,0.5,1,2,5,10,20].find(u=>u*s/A0>=70)||20;
 let Z=1,N=1,cur=slater(1,config(1,1)),prev=null,scale=fit(cur,100),shown=scale,unit=pickUnit(scale),anim=null,rot=0,last=performance.now();
-const T1=1.8,T2=1.8; // seconds: radii change, then zoom
+const T0=2.6,T1=1.8,T2=1.8; // seconds: electrons jump between subshells, radii change, then zoom
 
+// electrons that change subshell in a step (beyond the one added/removed): highest-energy loss is the removed one
+const GKEY={},GSUBS={};GROUPS.forEach(g=>{GSUBS[g.join('')]=g;g.forEach(s=>GKEY[s]=g.join(''));});
+const EN=s=>nOf(s)+0.7*lOf(s);
+function rearr(o,n,dN){const loss=[],gain=[];
+ for(const s of new Set([...Object.keys(o),...Object.keys(n)])){const d=(n[s]||0)-(o[s]||0);for(let k=0;k<-d;k++)loss.push(s);for(let k=0;k<d;k++)gain.push(s);}
+ loss.sort((a,b)=>EN(b)-EN(a));gain.sort((a,b)=>EN(b)-EN(a));
+ if(dN<0)loss.splice(0,-dN);if(dN>0)gain.splice(0,dN);
+ return loss.map((s,i)=>[s,gain[i]]).filter(m=>m[1]&&GKEY[m[0]]!==GKEY[m[1]]);}
 function go(nZ,nN,label,jump){
- const from=new Map(cur.map(g=>[g.key,g]));
- prev={Z,N,groups:cur};Z=nZ;N=nN;cur=slater(Z,config(Z,N));
+ const from=new Map(cur.map(g=>[g.key,g])),o=config(Z,N),n=config(nZ,nN),mid={};
+ for(const s in o)if(n[s])mid[s]=Math.min(o[s],n[s]);
+ const mv=jump?[]:rearr(o,n,nN-N);
+ prev={Z,N,groups:cur};Z=nZ;N=nN;cur=slater(Z,n);
  const sTo=$('auto').checked?fit(cur,scale):scale;
- anim={t:jump?T1:0,from,to:new Map(cur.map(g=>[g.key,g])),sFrom:shown,sTo,label,pulse:nZ!==prev.Z};
+ anim={t:jump?T1:0,T0:mv.length?T0:0,mv,mid,dest:new Set(mv.map(m=>GKEY[m[1]])),from,to:new Map(cur.map(g=>[g.key,g])),sFrom:shown,sTo,label,pulse:nZ!==prev.Z};
  scale=sTo;ui();}
 
 function ui(){
@@ -126,14 +136,16 @@ function ui(){
 // ---- drawing ----
 const clamp=x=>Math.max(0,Math.min(1,x)),ease=x=>x<.5?2*x*x:1-2*(1-x)*(1-x),lerp=(a,b,t)=>a+(b-a)*t;
 function frame(now){
- const sp=+$('speed').value,dt=Math.min(0.1,(now-last)/1000);last=now;rot+=dt*0.15*sp;
- let p1=1,p2=1,banner='',glowT=0;
- if(anim){anim.t+=dt*sp;p1=ease(clamp(anim.t/T1));
-  const zoom=Math.abs(anim.sTo/anim.sFrom-1)>0.005;p2=zoom?ease(clamp((anim.t-T1)/T2)):1;
-  shown=Math.exp(lerp(Math.log(anim.sFrom),Math.log(anim.sTo),p2));glowT=1-clamp(anim.t/(T1+T2));
-  if(anim.t<T1||!zoom)banner=anim.label;
+const sp=+$('speed').value,dt=Math.min(0.1,(now-last)/1000);last=now;rot+=dt*0.15*sp;
+ let p0=1,p1=1,p2=1,banner='',glowT=0,T0a=0;
+ if(anim){anim.t+=dt*sp;T0a=anim.T0;p0=ease(clamp(anim.t/(T0a||1)));p1=ease(clamp((anim.t-T0a)/T1));
+  const zoom=Math.abs(anim.sTo/anim.sFrom-1)>0.005;p2=zoom?ease(clamp((anim.t-T0a-T1)/T2)):1;
+  shown=Math.exp(lerp(Math.log(anim.sFrom),Math.log(anim.sTo),p2));glowT=1-clamp((anim.t-T0a)/(T1+T2));
+  if(anim.t<T0a)banner=anim.label+'  ⇒  rearranging: '+anim.mv.map(m=>m[0]+' → '+m[1]).join(', ');
+  else if(anim.t<T0a+T1||!zoom)banner=anim.label;
   else{const k=anim.sTo/anim.sFrom;banner=`Auto-zoom: zooming ${k>1?'in':'out'} ×${(k>1?k:1/k).toFixed(2)}`;}
-  if(anim.t>=T1+(zoom?T2:0)){anim=null;shown=scale;unit=pickUnit(scale);}}
+  if(anim.t>=T0a+T1+(zoom?T2:0)){anim=null;shown=scale;unit=pickUnit(scale);}}
+ const moving=anim&&anim.t<T0a;
  const c=ctx,C=W/2,S=shown,pxA=S/A0;
  c.clearRect(0,0,W,W);
  // grid circles every `unit` Å
@@ -143,23 +155,33 @@ function frame(now){
  // ghost of previous outer radius
  if(prev&&prev.groups.length){const R=Math.max(...prev.groups.map(g=>g.r))*S;c.setLineDash([5,5]);c.strokeStyle='rgba(255,255,255,0.35)';c.beginPath();c.arc(C,C,R,0,7);c.stroke();c.setLineDash([]);
   c.fillStyle='rgba(255,255,255,0.45)';c.fillText('before: '+ion(prev.Z,prev.N),C+R*0.71+4,C+R*0.71+12);}
- // rings
- const from=anim?anim.from:new Map(),to=new Map(cur.map(g=>[g.key,g])),keys=new Set([...from.keys(),...to.keys()]);
+ // rings (while electrons move between rings: old radii, occupancy without the movers)
+ const from=anim?anim.from:new Map(),to=new Map(cur.map(g=>[g.key,g])),keys=new Set([...from.keys(),...to.keys()]),ringR={};
  let i=0,offscreen=false;
  for(const key of keys){const a=from.get(key),b=to.get(key);if(!a&&!b)continue;
-  const r=a&&b?lerp(a.r,b.r,p1):b?lerp(b.r*2.2,b.r,p1):lerp(a.r,a.r*2.2,p1),al=a&&b?1:b?p1:1-p1,g=b||a,R=r*S,col=COL[g.type];
-  if(!b)continue;
+  let r,al,occ=null;
+  if(moving){if(!a&&!anim.dest.has(key))continue;r=a?a.r:b.r;al=a?1:p0;occ=anim.mid;}
+  else{if(!b)continue;r=a?lerp(a.r,b.r,p1):anim&&anim.dest.has(key)?b.r:lerp(b.r*2.2,b.r,p1);al=a||!anim||anim.dest.has(key)?1:p1;}
+  ringR[key]=r;
+  const g=b||a,R=r*S,col=COL[g.type];
   if(R>C)offscreen=true;
   const changed=anim&&(!a||!b||a.N!==b.N);
-  c.globalAlpha=al;
   c.strokeStyle=col;c.globalAlpha=al*0.13;c.lineWidth=Math.max(4,R*0.25);c.beginPath();c.arc(C,C,R,0,7);c.stroke();
   c.globalAlpha=al*(changed?0.6+0.4*glowT:0.6);c.lineWidth=changed?1.5+3*glowT:1.5;c.beginPath();c.arc(C,C,R,0,7);c.stroke();
   c.globalAlpha=al;
-  if(R>7){const cols=g.occ.flatMap(([s,n])=>Array(n).fill(COL[s[1]])),dir=i%2?1:-1;
+  const subs=GSUBS[key],cols=occ?subs.flatMap(s=>Array(occ[s]||0).fill(COL[s[1]])):g.occ.flatMap(([s,n])=>Array(n).fill(COL[s[1]]));
+  if(R>7){const dir=i%2?1:-1;
    cols.forEach((cl,k)=>{const th=dir*rot*(1.5/Math.sqrt(1+g.n))+i*0.7+2*Math.PI*k/cols.length;
     c.fillStyle=cl;c.beginPath();c.arc(C+R*Math.cos(th),C+R*Math.sin(th),R>25?4:2.5,0,7);c.fill();});}
-  if(R>18&&al>0.4){const th=-0.55-0.5*i;c.fillStyle=col;c.font='13px system-ui';c.fillText(occStr(g),C+(R+6)*Math.cos(th),C+(R+6)*Math.sin(th));}
+  const lab=occ?subs.filter(s=>occ[s]).map(s=>s+sup(occ[s])).join(' '):occStr(g);
+  if(R>18&&al>0.4&&lab){const th=-0.55-0.5*i;c.fillStyle=col;c.font='13px system-ui';c.fillText(lab,C+(R+6)*Math.cos(th),C+(R+6)*Math.sin(th));}
   i++;}
+ c.globalAlpha=1;
+ // electrons jumping from one subshell to another
+ if(moving)anim.mv.forEach(([s,d],j)=>{const rs=ringR[GKEY[s]],rd=ringR[GKEY[d]];if(rs==null||rd==null)return;
+  const R=lerp(rs,rd,p0)*S,th=-Math.PI/2+j*1.1+p0*2.4,x=C+R*Math.cos(th),y=C+R*Math.sin(th);
+  c.fillStyle=p0<0.5?COL[s[1]]:COL[d[1]];c.globalAlpha=0.3;c.beginPath();c.arc(x,y,12,0,7);c.fill();c.globalAlpha=1;c.beginPath();c.arc(x,y,6,0,7);c.fill();
+  c.fillStyle='#fff';c.font='bold 14px system-ui';c.fillText(s+' → '+d,x+12,y-12);});
  c.globalAlpha=1;
  // nucleus
  const pr=4+(anim&&anim.pulse?8*Math.sin(Math.PI*p1):0);
@@ -181,7 +203,7 @@ $('remE').onclick=()=>go(Z,N-1,`−1 electron: N ${N} → ${N-1}`);
 {const o=document.createElement('option');o.value='';o.textContent='choose…';$('jump').appendChild(o);}
 for(let z=1;z<=100;z++){const o=document.createElement('option');o.value=z;o.textContent=`${z} ${SYM[z-1]} ${NAME[z-1]}`;$('jump').appendChild(o);}
 $('jump').onchange=e=>{const z=+e.target.value;e.target.value='';if(z)go(z,z,'Jump to neutral '+NAME[z-1],true);};
-$('auto').onchange=()=>{if($('auto').checked){const s=fit(cur,scale);anim={t:T1,from:new Map(cur.map(g=>[g.key,g])),to:null,sFrom:shown,sTo:s,label:''};scale=s;}};
+$('auto').onchange=()=>{if($('auto').checked){const s=fit(cur,scale);anim={t:T1,T0:0,mv:[],dest:new Set(),from:new Map(cur.map(g=>[g.key,g])),to:null,sFrom:shown,sTo:s,label:''};scale=s;}};
 $('speed').oninput=()=>$('spv').textContent=$('speed').value+'×';
 ui();requestAnimationFrame(frame);
 </script>
