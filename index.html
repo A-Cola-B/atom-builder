@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Atom builder: mean orbital radii</title><meta name="claude:search" content="An interactive atom builder: add or remove protons and electrons and watch the mean radius of each subshell ring grow or shrink. A dark canvas shows the nucleus with labeled electron rings, an animated auto-zoom and a scale bar in angstroms, next to a table of effective charges and radii. Covers neutral atoms and ions up to Z = 100 using Slater's rules.">
+<style>
+body{margin:0;font:14px/1.4 -apple-system,system-ui,sans-serif;background:#0f1218;color:#dde3ee;display:flex;flex-wrap:wrap;gap:18px;padding:16px;box-sizing:border-box}
+#cv{width:min(660px,100%);height:auto;aspect-ratio:1;background:#151a23;border-radius:10px;flex:none}
+#side{flex:1;min-width:min(340px,100%);max-width:540px}
+h1{font-size:34px;margin:0}
+.sub{color:#9aa6b8}
+button{font:inherit;padding:8px 14px;border-radius:7px;border:1px solid #3a4557;background:#222b3a;color:#e6ecf5;cursor:pointer}
+button:disabled{opacity:.3;cursor:not-allowed}
+button.p{border-color:#d06060}button.e{border-color:#4f8fdc}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
+table{border-collapse:collapse;width:100%;margin-top:8px;font-variant-numeric:tabular-nums}
+td,th{padding:3px 6px;text-align:right;border-bottom:1px solid #263040}th{color:#9aa6b8;font-weight:500}
+td:first-child,th:first-child{text-align:left}
+.up{color:#f0a35e}.down{color:#6cc2ff}
+#why{color:#e7b75f;min-height:1.4em;font-size:13px}
+#method{color:#7f8a9c;font-size:12px;margin-top:12px}
+#cfg{font-size:19px;margin-top:4px}
+select{font:inherit;background:#222b3a;color:#e6ecf5;border:1px solid #3a4557;border-radius:6px;padding:3px}
+</style></head>
+<body>
+<canvas id="cv"></canvas>
+<div id="side">
+ <h1 id="title"></h1><div class="sub" id="name"></div>
+ <div id="counts"></div>
+ <div id="cfg"></div>
+ <div class="row"><button class="p" id="addP">+ Add proton</button><button class="p" id="remP">− Remove proton</button></div>
+ <div class="row"><button class="e" id="addE">+ Add electron</button><button class="e" id="remE">− Remove electron</button></div>
+ <div id="why"></div>
+ <div class="row"><label>Jump to neutral atom: <select id="jump"></select></label></div>
+ <div class="row"><label><input type="checkbox" id="auto" checked> Auto-zoom</label>
+  <label style="margin-left:14px">Speed <input type="range" id="speed" min="0.25" max="3" step="0.25" value="1"> <span id="spv">1×</span></label></div>
+ <table><thead><tr><th>Subshells</th><th>e⁻</th><th>Z<sub>eff</sub></th><th>⟨r⟩ a₀</th><th>⟨r⟩ Å</th><th>last step</th></tr></thead><tbody id="tb"></tbody></table>
+ <div id="method">Method: Slater's rules give Z<sub>eff</sub> per subshell group; ⟨r⟩ = n*(2n*+1)/(2Z<sub>eff</sub>) a₀ (mean radius of a Slater orbital; ns and np share one radius in this model, ~20–30% for light atoms, worse for d/f-heavy ones). Configurations: Madelung order + the known neutral exceptions; cations lose highest n first (p before s, ns before (n−1)d); anions only where the measured electron affinity is &gt; 0 (f-block and Z ≥ 87 left out). No tabulated ⟨r⟩ data covers all ions, so everything is computed this one way.</div>
+</div>
+<script>
+const A0=0.529177;
+const SYM='H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm'.split(' ');
+const NAME='Hydrogen Helium Lithium Beryllium Boron Carbon Nitrogen Oxygen Fluorine Neon Sodium Magnesium Aluminium Silicon Phosphorus Sulfur Chlorine Argon Potassium Calcium Scandium Titanium Vanadium Chromium Manganese Iron Cobalt Nickel Copper Zinc Gallium Germanium Arsenic Selenium Bromine Krypton Rubidium Strontium Yttrium Zirconium Niobium Molybdenum Technetium Ruthenium Rhodium Palladium Silver Cadmium Indium Tin Antimony Tellurium Iodine Xenon Caesium Barium Lanthanum Cerium Praseodymium Neodymium Promethium Samarium Europium Gadolinium Terbium Dysprosium Holmium Erbium Thulium Ytterbium Lutetium Hafnium Tantalum Tungsten Rhenium Osmium Iridium Platinum Gold Mercury Thallium Lead Bismuth Polonium Astatine Radon Francium Radium Actinium Thorium Protactinium Uranium Neptunium Plutonium Americium Curium Berkelium Californium Einsteinium Fermium'.split(' ');
+
+// ---- configurations ----
+const MAD='1s 2s 2p 3s 3p 4s 3d 4p 5s 4d 5p 6s 4f 5d 6p 7s 5f 6d 7p'.split(' ');
+const LV={s:0,p:1,d:2,f:3},nOf=s=>+s[0],lOf=s=>LV[s[1]],CAP=s=>4*lOf(s)+2;
+const EXC={24:{'4s':1,'3d':5},29:{'4s':1,'3d':10},41:{'5s':1,'4d':4},42:{'5s':1,'4d':5},44:{'5s':1,'4d':7},45:{'5s':1,'4d':8},46:{'5s':0,'4d':10},47:{'5s':1,'4d':10},
+ 57:{'4f':0,'5d':1},58:{'4f':1,'5d':1},64:{'4f':7,'5d':1},78:{'6s':1,'5d':9},79:{'6s':1,'5d':10},
+ 89:{'5f':0,'6d':1},90:{'5f':0,'6d':2},91:{'5f':2,'6d':1},92:{'5f':3,'6d':1},93:{'5f':4,'6d':1},96:{'5f':7,'6d':1}};
+// neutral atoms with electron affinity > 0 (measured); f-block and Z>=87 left out
+const ANION=new Set([1,3,5,6,8,9,11,13,14,15,16,17,19,20,21,22,23,24,26,27,28,29,31,32,33,34,35,37,38,39,40,41,42,43,44,45,46,47,49,50,51,52,53,55,56,72,73,74,75,76,77,78,79,81,82,83,84,85]);
+const ANION_ADD={20:'4p',21:'4p',38:'5p',39:'5p',56:'6p',72:'6p'}; // these anions bind the extra electron in np
+function neutral(Z){const o={};let k=Z;for(const s of MAD){if(!k)break;const c=Math.min(k,CAP(s));o[s]=c;k-=c;}
+ Object.assign(o,EXC[Z]||{});for(const s in o)if(!o[s])delete o[s];return o;}
+function config(Z,N){const o=neutral(Z);
+ if(N===Z+1){const s=ANION_ADD[Z]||MAD.find(s=>(o[s]||0)<CAP(s));o[s]=(o[s]||0)+1;}
+ for(let k=Z-N;k>0;k--){const s=Object.keys(o).sort((a,b)=>nOf(b)-nOf(a)||lOf(b)-lOf(a))[0];if(!--o[s])delete o[s];}
+ return o;}
+const canExist=(Z,N)=>Z>=1&&Z<=100&&N>=0&&(N<=Z||(N===Z+1&&ANION.has(Z)));
+
+// ---- Slater's rules ----
+const GROUPS=[['1s'],['2s','2p'],['3s','3p'],['3d'],['4s','4p'],['4d'],['4f'],['5s','5p'],['5d'],['5f'],['6s','6p'],['6d'],['7s','7p']];
+const NSTAR=[0,1,2,3,3.7,4.0,4.2,4.3];
+function slater(Z,o){
+ const g=GROUPS.map(subs=>({key:subs.join(''),subs,n:nOf(subs[0]),sp:lOf(subs[0])===0,N:subs.reduce((a,s)=>a+(o[s]||0),0)}));
+ const out=[];
+ g.forEach((G,i)=>{if(!G.N)return;
+  let S=(G.N-1)*(G.n===1?0.30:0.35);
+  for(let j=0;j<i;j++)S+=g[j].N*(!G.sp||g[j].n<=G.n-2?1:0.85);
+  const Zeff=Math.max(Z-S,0.05),ns=NSTAR[G.n];
+  out.push({key:G.key,n:G.n,N:G.N,type:G.subs[0][1],occ:G.subs.filter(s=>o[s]).map(s=>[s,o[s]]),Zeff,r:ns*(2*ns+1)/(2*Zeff)});});
+ return out;}
+
+// ---- text ----
+const SUP={'0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹','+':'⁺','-':'⁻'};
+const sup=s=>String(s).split('').map(c=>SUP[c]).join('');
+const ion=(Z,N)=>{const q=Z-N;return SYM[Z-1]+(q===0?'':sup((Math.abs(q)>1?Math.abs(q):'')+(q>0?'+':'-')));};
+function cfgStr(o){const rest={...o};let core='';
+ for(const ng of [86,54,36,18,10,2]){const c=neutral(ng);if(Object.keys(c).every(s=>o[s]===c[s])){core='['+SYM[ng-1]+'] ';for(const s in c)delete rest[s];break;}}
+ const ks=Object.keys(rest).sort((a,b)=>nOf(a)-nOf(b)||lOf(a)-lOf(b));
+ return (core+ks.map(s=>s+sup(rest[s])).join(' ')).trim()||'(no electrons: bare nucleus)';}
+const occStr=g=>g.occ.map(([s,c])=>s+sup(c)).join(' ');
+
+// ---- state ----
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),W=660,dpr=window.devicePixelRatio||1;
+cv.width=W*dpr;cv.height=W*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);
+const COL={s:'#6cc2ff',p:'#7ee08a',d:'#f0c05e',f:'#d58cf5'};
+const fit=(gs,s)=>gs.length?0.4*W/Math.max(...gs.map(g=>g.r)):s; // scale = px per a0; outer ring at 80% of half-width
+const pickUnit=s=>[0.005,0.01,0.02,0.05,0.1,0.2,0.5,1,2,5,10,20].find(u=>u*s/A0>=70)||20;
+let Z=1,N=1,cur=slater(1,config(1,1)),prev=null,scale=fit(cur,100),shown=scale,unit=pickUnit(scale),anim=null,rot=0,last=performance.now();
+const T1=1.8,T2=1.8; // seconds: radii change, then zoom
+
+function go(nZ,nN,label,jump){
+ const from=new Map(cur.map(g=>[g.key,g]));
+ prev={Z,N,groups:cur};Z=nZ;N=nN;cur=slater(Z,config(Z,N));
+ const sTo=$('auto').checked?fit(cur,scale):scale;
+ anim={t:jump?T1:0,from,to:new Map(cur.map(g=>[g.key,g])),sFrom:shown,sTo,label,pulse:nZ!==prev.Z};
+ scale=sTo;ui();}
+
+function ui(){
+ const q=Z-N;
+ $('title').textContent=ion(Z,N);
+ $('name').textContent=NAME[Z-1]+(q>0?' cation':q<0?' anion':' (neutral)');
+ $('counts').textContent=`Z = ${Z} protons · N = ${N} electrons · charge ${q>0?'+'+q:q<0?'−'+(-q):'0'}`;
+ $('cfg').textContent=cfgStr(config(Z,N));
+ const ok={addP:canExist(Z+1,N),remP:canExist(Z-1,N),addE:canExist(Z,N+1),remE:N>0};
+ for(const k in ok)$(k).disabled=!ok[k];
+ const why=[];
+ if(!ok.addE)why.push(N>Z?`No free ${SYM[Z-1]}²⁻: this ion already has charge −1, so it repels a second extra electron.`
+  :Z>=87||(Z>=57&&Z<=71)?`${SYM[Z-1]}⁻ left out: no reliable electron affinity.`
+  :`No stable ${SYM[Z-1]}⁻: an extra electron is not bound (electron affinity ≤ 0).`);
+ if(!ok.addP)why.push('Table stops at Z = 100.');
+ if(!ok.remP&&Z>1)why.push(`Removing a proton would make ${ion(Z-1,N)}, which can't hold ${N} electrons.`);
+ $('why').textContent=why.join(' ');
+ const pm=prev?new Map(prev.groups.map(g=>[g.key,g])):new Map();
+ let rows=cur.map(g=>{const p=pm.get(g.key);let ch='';
+  if(prev){if(!p)ch='new';else{const d=(g.r-p.r)/p.r*100;ch=Math.abs(d)<0.05?'same':`<span class="${d>0?'up':'down'}">${d>0?'▲ +':'▼ '}${d.toFixed(1)}%</span>`;}}
+  return `<tr><td>${occStr(g)}</td><td>${g.N}</td><td>${g.Zeff.toFixed(2)}</td><td>${g.r.toFixed(3)}</td><td>${(g.r*A0).toFixed(3)}</td><td>${ch}</td></tr>`;});
+ if(prev)for(const p of prev.groups)if(!cur.some(g=>g.key===p.key))rows.push(`<tr><td style="color:#667">${occStr(p)}</td><td>0</td><td></td><td></td><td></td><td>gone</td></tr>`);
+ $('tb').innerHTML=rows.join('');}
+
+// ---- drawing ----
+const clamp=x=>Math.max(0,Math.min(1,x)),ease=x=>x<.5?2*x*x:1-2*(1-x)*(1-x),lerp=(a,b,t)=>a+(b-a)*t;
+function frame(now){
+ const sp=+$('speed').value,dt=Math.min(0.1,(now-last)/1000);last=now;rot+=dt*0.15*sp;
+ let p1=1,p2=1,banner='',glowT=0;
+ if(anim){anim.t+=dt*sp;p1=ease(clamp(anim.t/T1));
+  const zoom=Math.abs(anim.sTo/anim.sFrom-1)>0.005;p2=zoom?ease(clamp((anim.t-T1)/T2)):1;
+  shown=Math.exp(lerp(Math.log(anim.sFrom),Math.log(anim.sTo),p2));glowT=1-clamp(anim.t/(T1+T2));
+  if(anim.t<T1||!zoom)banner=anim.label;
+  else{const k=anim.sTo/anim.sFrom;banner=`Auto-zoom: zooming ${k>1?'in':'out'} ×${(k>1?k:1/k).toFixed(2)}`;}
+  if(anim.t>=T1+(zoom?T2:0)){anim=null;shown=scale;unit=pickUnit(scale);}}
+ const c=ctx,C=W/2,S=shown,pxA=S/A0;
+ c.clearRect(0,0,W,W);
+ // grid circles every `unit` Å
+ c.strokeStyle='rgba(255,255,255,0.07)';c.lineWidth=1;c.fillStyle='rgba(255,255,255,0.25)';c.font='11px system-ui';
+ for(let k=1;k<=60;k++){const R=k*unit*pxA;if(R>C*1.45)break;if(R<3)continue;c.beginPath();c.arc(C,C,R,0,7);c.stroke();
+  if(k<=6&&R>12)c.fillText(+(k*unit).toPrecision(3)+' Å',C+3,C-R-3);}
+ // ghost of previous outer radius
+ if(prev&&prev.groups.length){const R=Math.max(...prev.groups.map(g=>g.r))*S;c.setLineDash([5,5]);c.strokeStyle='rgba(255,255,255,0.35)';c.beginPath();c.arc(C,C,R,0,7);c.stroke();c.setLineDash([]);
+  c.fillStyle='rgba(255,255,255,0.45)';c.fillText('before: '+ion(prev.Z,prev.N),C+R*0.71+4,C+R*0.71+12);}
+ // rings
+ const from=anim?anim.from:new Map(),to=new Map(cur.map(g=>[g.key,g])),keys=new Set([...from.keys(),...to.keys()]);
+ let i=0,offscreen=false;
+ for(const key of keys){const a=from.get(key),b=to.get(key);if(!a&&!b)continue;
+  const r=a&&b?lerp(a.r,b.r,p1):b?lerp(b.r*2.2,b.r,p1):lerp(a.r,a.r*2.2,p1),al=a&&b?1:b?p1:1-p1,g=b||a,R=r*S,col=COL[g.type];
+  if(!b)continue;
+  if(R>C)offscreen=true;
+  const changed=anim&&(!a||!b||a.N!==b.N);
+  c.globalAlpha=al;
+  c.strokeStyle=col;c.globalAlpha=al*0.13;c.lineWidth=Math.max(4,R*0.25);c.beginPath();c.arc(C,C,R,0,7);c.stroke();
+  c.globalAlpha=al*(changed?0.6+0.4*glowT:0.6);c.lineWidth=changed?1.5+3*glowT:1.5;c.beginPath();c.arc(C,C,R,0,7);c.stroke();
+  c.globalAlpha=al;
+  if(R>7){const cols=g.occ.flatMap(([s,n])=>Array(n).fill(COL[s[1]])),dir=i%2?1:-1;
+   cols.forEach((cl,k)=>{const th=dir*rot*(1.5/Math.sqrt(1+g.n))+i*0.7+2*Math.PI*k/cols.length;
+    c.fillStyle=cl;c.beginPath();c.arc(C+R*Math.cos(th),C+R*Math.sin(th),R>25?4:2.5,0,7);c.fill();});}
+  if(R>18&&al>0.4){const th=-0.55-0.5*i;c.fillStyle=col;c.font='13px system-ui';c.fillText(occStr(g),C+(R+6)*Math.cos(th),C+(R+6)*Math.sin(th));}
+  i++;}
+ c.globalAlpha=1;
+ // nucleus
+ const pr=4+(anim&&anim.pulse?8*Math.sin(Math.PI*p1):0);
+ c.fillStyle='#ff6b6b';c.beginPath();c.arc(C,C,pr,0,7);c.fill();
+ c.fillStyle='#ffb0b0';c.font='12px system-ui';c.fillText('+'+Z,C+7,C+14);
+ // scale bar
+ const L=unit*pxA;c.strokeStyle='#fff';c.lineWidth=2;c.beginPath();c.moveTo(20,W-24);c.lineTo(20+L,W-24);c.moveTo(20,W-30);c.lineTo(20,W-18);c.moveTo(20+L,W-30);c.lineTo(20+L,W-18);c.stroke();
+ c.fillStyle='#fff';c.font='13px system-ui';c.fillText(`${+unit.toPrecision(3)} Å = ${+(unit/A0).toPrecision(3)} a₀`,20,W-34);
+ c.fillStyle='#9aa6b8';c.fillText(`frame width: ${(W/pxA).toPrecision(3)} Å`,W-150,W-18);
+ if(offscreen&&!$('auto').checked){c.fillStyle='#e7b75f';c.fillText('outer ring is outside the frame (auto-zoom off)',W-300,22);}
+ if(banner){c.font='bold 16px system-ui';c.fillStyle='#fff';c.fillText(banner,16,28);}
+ requestAnimationFrame(frame);}
+
+// ---- controls ----
+$('addP').onclick=()=>go(Z+1,N,`+1 proton: Z ${Z} → ${Z+1}`);
+$('remP').onclick=()=>go(Z-1,N,`−1 proton: Z ${Z} → ${Z-1}`);
+$('addE').onclick=()=>go(Z,N+1,`+1 electron: N ${N} → ${N+1}`);
+$('remE').onclick=()=>go(Z,N-1,`−1 electron: N ${N} → ${N-1}`);
+{const o=document.createElement('option');o.value='';o.textContent='choose…';$('jump').appendChild(o);}
+for(let z=1;z<=100;z++){const o=document.createElement('option');o.value=z;o.textContent=`${z} ${SYM[z-1]} ${NAME[z-1]}`;$('jump').appendChild(o);}
+$('jump').onchange=e=>{const z=+e.target.value;e.target.value='';if(z)go(z,z,'Jump to neutral '+NAME[z-1],true);};
+$('auto').onchange=()=>{if($('auto').checked){const s=fit(cur,scale);anim={t:T1,from:new Map(cur.map(g=>[g.key,g])),to:null,sFrom:shown,sTo:s,label:''};scale=s;}};
+$('speed').oninput=()=>$('spv').textContent=$('speed').value+'×';
+ui();requestAnimationFrame(frame);
+</script>
+</body></html>
